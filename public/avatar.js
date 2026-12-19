@@ -270,3 +270,4 @@ export const AVATAR_SVG = `
     <ellipse class="mouth-open" cx="60" cy="69.5" rx="6.5" ry="4.5" fill="#8a3b2f"/>
   </g>
 </svg>`;
+
