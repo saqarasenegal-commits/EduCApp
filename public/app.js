@@ -81,6 +81,12 @@ const I18N = {
     ttsBlocked: "· le son est bloqué : clique sur « Reprendre » pour activer ma voix.",
     ttsUnsupported: "· la lecture vocale n'est pas disponible dans ce navigateur.",
     listen: "🔊 Écouter",
+    micTitle: "Pose ta question à voix haute",
+    micStop: "Arrêter le micro",
+    ttsListening: "· t'écoute… parle maintenant.",
+    micDenied: "Le micro est bloqué. Autorise-le dans le navigateur (icône 🔒 à côté de l'adresse).",
+    micNoSpeech: "Je n'ai rien entendu. Réessaie en parlant plus près du micro.",
+    micError: "Le micro n'a pas fonctionné",
     context: (c) => `<b>${c.subject}</b> · ${c.topic} · ${c.grade} · ${c.diff}`,
   },
   en: {
@@ -161,6 +167,12 @@ const I18N = {
     ttsBlocked: "· sound is blocked: click “Resume” to turn my voice on.",
     ttsUnsupported: "· voice reading is not available in this browser.",
     listen: "🔊 Listen",
+    micTitle: "Ask your question out loud",
+    micStop: "Stop the microphone",
+    ttsListening: "· is listening… speak now.",
+    micDenied: "The microphone is blocked. Allow it in the browser (🔒 icon next to the address).",
+    micNoSpeech: "I didn't hear anything. Try again, closer to the microphone.",
+    micError: "The microphone did not work",
     context: (c) => `<b>${c.subject}</b> · ${c.topic} · ${c.grade} · ${c.diff}`,
   },
 };
@@ -331,6 +343,7 @@ function renderAll() {
   renderSetup();
   if (!state.lessonText) $("#lessonOutput").innerHTML = esc(t("lessonEmpty"));
   renderVoice();
+  renderMic();
   if ($("#quizArea").classList.contains("empty")) $("#quizArea").textContent = t("quizEmpty");
   if ($("#pane-progress").classList.contains("active")) loadProgress();
 }
@@ -345,7 +358,10 @@ function renderVoice() {
   const lessonOut = $("#lessonOutput");
   const onLesson = narrator.container === lessonOut;
   $("#avatar").classList.toggle("speaking", st === "speaking");
-  $("#tutorStatus").textContent = !ttsSupported
+  $("#avatar").classList.toggle("listening", mic.listening);
+  $("#tutorStatus").textContent = mic.listening
+    ? t("ttsListening")
+    : !ttsSupported
     ? t("ttsUnsupported")
     : narrator.blocked && st === "paused"
     ? t("ttsBlocked")
@@ -409,6 +425,74 @@ function setupVoice() {
   renderVoice();
 }
 
+// ---------------------------------------------------------------- microphone (questions out loud)
+// Browser speech recognition: Chrome, Edge, Safari (not Firefox). The button is hidden when unsupported.
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+const mic = { rec: null, listening: false };
+
+function renderMic() {
+  const btn = $("#micBtn");
+  btn.classList.toggle("hidden", !SpeechRec);
+  btn.classList.toggle("listening", mic.listening);
+  btn.title = mic.listening ? t("micStop") : t("micTitle");
+  btn.setAttribute("aria-label", btn.title);
+  btn.setAttribute("aria-pressed", String(mic.listening));
+}
+
+/** Stops listening without sending what was heard. */
+function abortMic() {
+  if (!mic.rec) return;
+  mic.aborted = true;
+  mic.rec.abort();
+}
+
+function toggleMic() {
+  if (mic.listening) return mic.rec?.stop();
+  if (!SpeechRec || state.busy) return;
+  narrator.stop(); // Prof. Ada must not hear herself
+  const input = $("#chatInput");
+  const before = input.value.trim();
+  const rec = new SpeechRec();
+  rec.lang = lessonLang() === "en" ? "en-GB" : "fr-FR";
+  rec.interimResults = true;
+  rec.continuous = false;
+  rec.maxAlternatives = 1;
+  let finalText = "";
+  rec.onresult = (e) => {
+    let interim = "";
+    finalText = "";
+    for (const r of e.results) (r.isFinal ? (finalText += r[0].transcript) : (interim += r[0].transcript));
+    input.value = [before, (finalText + interim).trim()].filter(Boolean).join(" ");
+  };
+  rec.onerror = (e) => {
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") toast(t("micDenied"), true);
+    else if (e.error === "no-speech") toast(t("micNoSpeech"), true);
+    else if (e.error !== "aborted") toast(`${t("micError")} (${e.error})`, true);
+  };
+  rec.onend = () => {
+    mic.listening = false;
+    mic.rec = null;
+    renderMic();
+    renderVoice();
+    // Question finished: send it straight away.
+    if (!mic.aborted && finalText.trim() && input.value.trim()) $("#chatForm").requestSubmit();
+    mic.aborted = false;
+  };
+  mic.rec = rec;
+  mic.listening = true;
+  renderMic();
+  renderVoice();
+  try {
+    rec.start();
+  } catch (err) {
+    mic.listening = false;
+    mic.rec = null;
+    renderMic();
+    renderVoice();
+    toast(`${t("micError")} (${err.message})`, true);
+  }
+}
+
 // ---------------------------------------------------------------- lesson
 async function startLesson() {
   const ctx = context();
@@ -459,6 +543,7 @@ async function sendChat(e) {
   const input = $("#chatInput");
   const q = input.value.trim();
   if (!q || state.busy) return;
+  abortMic();
   input.value = "";
   state.chat.push({ role: "user", content: q });
   const log = $("#chatLog");
@@ -773,7 +858,10 @@ function setBusy(b) {
 function switchTab(name) {
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".tabpane").forEach((p) => p.classList.toggle("active", p.id === `pane-${name}`));
-  if (name !== "lesson") narrator.stop();
+  if (name !== "lesson") {
+    narrator.stop();
+    abortMic();
+  }
   if (name === "progress") loadProgress().catch((err) => toast(err.message, true));
 }
 
@@ -834,6 +922,7 @@ function bindEvents() {
   document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
   $("#startLessonBtn").addEventListener("click", startLesson);
   $("#chatForm").addEventListener("submit", sendChat);
+  $("#micBtn").addEventListener("click", toggleMic);
   $("#genQuizBtn").addEventListener("click", generateQuiz);
   $("#lessonToQuizBtn").addEventListener("click", () => {
     switchTab("quiz");
@@ -892,4 +981,5 @@ $("#loginForm").addEventListener("submit", async (e) => {
   setupVoice();
   renderAll();
 })().catch((err) => toast(err.message, true));
+
 
