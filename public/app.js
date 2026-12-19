@@ -1,5 +1,5 @@
-
 import { marked } from "/vendor/marked.esm.js";
+import { Narrator, ttsSupported, voicesFor, AVATAR_SVG } from "/avatar.js";
 
 // ---------------------------------------------------------------- i18n
 const I18N = {
@@ -67,6 +67,20 @@ const I18N = {
     loginIntro: "Entre le code d'accès qu'on t'a donné.",
     wrongCode: "Code incorrect, réessaie.",
     enter: "Entrer",
+    speed: "Vitesse",
+    voice: "Voix",
+    autoRead: "Lecture auto",
+    autoVoice: "Automatique",
+    listenLesson: "▶ Écouter le cours",
+    pause: "⏸ Pause",
+    resume: "▶ Reprendre",
+    ttsIdle: "· Je peux te lire le cours à voix haute. Pendant la lecture, clique sur une phrase pour y aller.",
+    ttsSpeaking: "· te lit le cours…",
+    ttsWaiting: "· écrit la suite…",
+    ttsPaused: "· en pause",
+    ttsBlocked: "· le son est bloqué : clique sur « Reprendre » pour activer ma voix.",
+    ttsUnsupported: "· la lecture vocale n'est pas disponible dans ce navigateur.",
+    listen: "🔊 Écouter",
     context: (c) => `<b>${c.subject}</b> · ${c.topic} · ${c.grade} · ${c.diff}`,
   },
   en: {
@@ -133,6 +147,20 @@ const I18N = {
     loginIntro: "Enter the access code you were given.",
     wrongCode: "Wrong code, please try again.",
     enter: "Enter",
+    speed: "Speed",
+    voice: "Voice",
+    autoRead: "Auto-read",
+    autoVoice: "Automatic",
+    listenLesson: "▶ Listen to the lesson",
+    pause: "⏸ Pause",
+    resume: "▶ Resume",
+    ttsIdle: "· I can read the lesson aloud. While I read, click a sentence to jump to it.",
+    ttsSpeaking: "· is reading the lesson…",
+    ttsWaiting: "· is writing what comes next…",
+    ttsPaused: "· paused",
+    ttsBlocked: "· sound is blocked: click “Resume” to turn my voice on.",
+    ttsUnsupported: "· voice reading is not available in this browser.",
+    listen: "🔊 Listen",
     context: (c) => `<b>${c.subject}</b> · ${c.topic} · ${c.grade} · ${c.diff}`,
   },
 };
@@ -302,8 +330,83 @@ function renderAll() {
   renderStudents();
   renderSetup();
   if (!state.lessonText) $("#lessonOutput").innerHTML = esc(t("lessonEmpty"));
+  renderVoice();
   if ($("#quizArea").classList.contains("empty")) $("#quizArea").textContent = t("quizEmpty");
   if ($("#pane-progress").classList.contains("active")) loadProgress();
+}
+
+// ---------------------------------------------------------------- voice (Prof. Ada avatar)
+const narrator = new Narrator({ onChange: renderVoice });
+const autoRead = () => localStorage.getItem("ttsAuto") !== "0";
+const lessonLang = () => (state.lessonKey ? JSON.parse(state.lessonKey).lang : state.contentLang);
+
+function renderVoice() {
+  const st = narrator.state;
+  const lessonOut = $("#lessonOutput");
+  const onLesson = narrator.container === lessonOut;
+  $("#avatar").classList.toggle("speaking", st === "speaking");
+  $("#tutorStatus").textContent = !ttsSupported
+    ? t("ttsUnsupported")
+    : narrator.blocked && st === "paused"
+    ? t("ttsBlocked")
+    : { idle: t("ttsIdle"), speaking: t("ttsSpeaking"), waiting: t("ttsWaiting"), paused: t("ttsPaused") }[st];
+  const play = $("#ttsPlay");
+  play.textContent = st === "paused" ? t("resume") : st !== "idle" && onLesson ? t("pause") : t("listenLesson");
+  play.disabled = !ttsSupported || (!state.lessonText && !onLesson);
+  $("#ttsStop").disabled = st === "idle";
+  renderVoiceSelect();
+}
+
+function renderVoiceSelect() {
+  const sel = $("#ttsVoice");
+  const lang = lessonLang();
+  const voices = voicesFor(lang);
+  const chosen = narrator.voiceName(lang);
+  const html =
+    `<option value="">${esc(t("autoVoice"))}</option>` +
+    voices.map((v) => `<option value="${esc(v.name)}" ${v.name === chosen ? "selected" : ""}>${esc(v.name.replace(/^(Microsoft|Google) /, "").replace(/ - .*$/, ""))}</option>`).join("");
+  if (sel.dataset.html !== html) {
+    sel.innerHTML = html;
+    sel.dataset.html = html;
+  }
+}
+
+function setupVoice() {
+  $("#avatar").innerHTML = AVATAR_SVG;
+  const rate = String(narrator.rate);
+  $("#ttsRate").value = [...$("#ttsRate").options].some((o) => o.value === rate) ? rate : "1";
+  $("#ttsAuto").checked = autoRead();
+  $("#ttsPlay").addEventListener("click", () => {
+    narrator.unlock();
+    const out = $("#lessonOutput");
+    if (narrator.state === "paused") narrator.resume();
+    else if (narrator.isReading(out)) narrator.pause();
+    else if (state.lessonText) narrator.start(out, { lang: lessonLang() });
+  });
+  $("#ttsStop").addEventListener("click", () => narrator.stop());
+  $("#ttsRate").addEventListener("change", (e) => {
+    narrator.setRate(Number(e.target.value));
+    if (narrator.state === "speaking") narrator.jumpTo(narrator.block); // apply now, from the current sentence
+  });
+  $("#ttsVoice").addEventListener("change", (e) => {
+    narrator.setVoiceName(lessonLang(), e.target.value);
+    if (narrator.state === "speaking") narrator.jumpTo(narrator.block);
+  });
+  $("#ttsAuto").addEventListener("change", (e) => localStorage.setItem("ttsAuto", e.target.checked ? "1" : "0"));
+  // While reading, clicking a sentence jumps there.
+  $("#lessonOutput").addEventListener("click", (e) => {
+    if (narrator.isReading($("#lessonOutput"))) narrator.jumpTo(narrator.blockIndexOf(e.target));
+  });
+  // "Listen" buttons under the tutor's chat answers.
+  $("#chatLog").addEventListener("click", (e) => {
+    const btn = e.target.closest(".listen");
+    if (!btn) return;
+    narrator.unlock();
+    const body = btn.parentElement.querySelector(".msg-body");
+    if (narrator.isReading(body)) narrator.stop();
+    else narrator.start(body, { lang: lessonLang() });
+  });
+  renderVoice();
 }
 
 // ---------------------------------------------------------------- lesson
@@ -311,6 +414,8 @@ async function startLesson() {
   const ctx = context();
   if (!ctx) return toast(t("pickSubject"), true);
   const out = $("#lessonOutput");
+  narrator.unlock();
+  narrator.stop();
   out.classList.remove("empty");
   out.innerHTML = thinkingHTML(t("preparing"));
   $("#chatBox").classList.add("hidden");
@@ -320,20 +425,32 @@ async function startLesson() {
   setBusy(true);
   try {
     let pending = 0;
+    let reading = false;
+    state.lessonKey = JSON.stringify(ctx);
     const text = await streamPost("/api/lesson", ctx, (full) => {
       cancelAnimationFrame(pending);
-      pending = requestAnimationFrame(() => (out.innerHTML = md(full)));
+      pending = requestAnimationFrame(() => {
+        out.innerHTML = md(full);
+        // Prof. Ada starts speaking as soon as the first paragraphs are written.
+        if (!reading && autoRead() && ttsSupported) {
+          reading = true;
+          narrator.start(out, { lang: ctx.lang, live: true });
+        } else narrator.sourceUpdated(out);
+      });
     });
     cancelAnimationFrame(pending);
     out.innerHTML = md(text);
     state.lessonText = text;
-    state.lessonKey = JSON.stringify(ctx);
+    if (!reading && autoRead() && ttsSupported) narrator.start(out, { lang: ctx.lang });
+    else narrator.sourceUpdated(out, true);
     $("#chatBox").classList.remove("hidden");
   } catch (err) {
+    narrator.stop();
     out.innerHTML = `<p>⚠️ ${esc(err.message)}</p>`;
     toast(err.message, true);
   } finally {
     setBusy(false);
+    renderVoice();
   }
 }
 
@@ -346,18 +463,28 @@ async function sendChat(e) {
   state.chat.push({ role: "user", content: q });
   const log = $("#chatLog");
   log.insertAdjacentHTML("beforeend", `<div class="msg user">${esc(q)}</div>`);
-  const bubble = document.createElement("div");
-  bubble.className = "msg assistant markdown";
-  bubble.innerHTML = thinkingHTML(t("thinking"));
-  log.appendChild(bubble);
+  narrator.unlock();
+  const wrap = document.createElement("div");
+  wrap.className = "msg assistant markdown";
+  wrap.innerHTML = `<div class="msg-body">${thinkingHTML(t("thinking"))}</div>`;
+  const bubble = wrap.firstChild;
+  log.appendChild(wrap);
   log.scrollTop = log.scrollHeight;
   setBusy(true);
   try {
     const ctx = JSON.parse(state.lessonKey);
+    let reading = false;
     const text = await streamPost("/api/tutor/chat", { ...ctx, lessonText: state.lessonText, history: state.chat }, (full) => {
       bubble.innerHTML = md(full);
       log.scrollTop = log.scrollHeight;
+      if (!reading && autoRead() && ttsSupported) {
+        reading = true;
+        narrator.start(bubble, { lang: ctx.lang, live: true });
+      } else narrator.sourceUpdated(bubble);
     });
+    bubble.innerHTML = md(text);
+    narrator.sourceUpdated(bubble, true);
+    if (ttsSupported) wrap.insertAdjacentHTML("beforeend", `<button type="button" class="listen">${esc(t("listen"))}</button>`);
     state.chat.push({ role: "assistant", content: text });
   } catch (err) {
     state.chat.pop();
@@ -646,6 +773,7 @@ function setBusy(b) {
 function switchTab(name) {
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".tabpane").forEach((p) => p.classList.toggle("active", p.id === `pane-${name}`));
+  if (name !== "lesson") narrator.stop();
   if (name === "progress") loadProgress().catch((err) => toast(err.message, true));
 }
 
@@ -761,5 +889,7 @@ $("#loginForm").addEventListener("submit", async (e) => {
     state.grade = s.grade;
   }
   bindEvents();
+  setupVoice();
   renderAll();
 })().catch((err) => toast(err.message, true));
+
